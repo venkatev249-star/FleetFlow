@@ -1,0 +1,43 @@
+services:
+  - type: web
+    name: fleetflow-web
+    env: node
+    plan: free
+    region: oregon
+    buildCommand: npm install && npx prisma generate && npm run build
+    startCommand: npx prisma db push --skip-generate && npm run start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: fleetflow-postgres
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: redis
+          name: fleetflow-redis
+          property: connectionString
+      - key: JWT_SECRET
+        generateValue: true
+      - key: NEXT_PUBLIC_APP_URL
+        sync: false
+      - key: ENABLE_GPS_SIMULATION
+        value: "true"
+      - key: GPS_SIMULATION_INTERVAL_MS
+        value: "6000"
+
+  - type: redis
+    name: fleetflow-redis
+    plan: free
+    region: oregon
+    maxmemoryPolicy: allkeys-lru
+    ipAllowList: []
+
+databases:
+  - name: fleetflow-postgres
+    plan: free
+    region: oregon
+    databaseName: fleetflow
+    user: fleetflow_user
