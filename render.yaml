@@ -11,9 +11,7 @@ services:
       - key: NODE_ENV
         value: production
       - key: DATABASE_URL
-        fromDatabase:
-          name: fleetflow-postgres
-          property: connectionString
+        sync: false
       - key: REDIS_URL
         fromService:
           type: redis
@@ -34,10 +32,3 @@ services:
     region: oregon
     maxmemoryPolicy: allkeys-lru
     ipAllowList: []
-
-databases:
-  - name: fleetflow-postgres
-    plan: free
-    region: oregon
-    databaseName: fleetflow
-    user: fleetflow_user
