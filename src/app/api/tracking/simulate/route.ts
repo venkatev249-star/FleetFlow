@@ -97,6 +97,10 @@ export async function POST(req: NextRequest) {
       recordedAt: event.recordedAt.toISOString(),
       vehicleReg: s.vehicle?.registrationNumber ?? null,
       driverName: s.driver?.user?.name ?? null,
+      trackingEvent: {
+        ...event,
+        recordedAt: event.recordedAt.toISOString(),
+      },
     });
     updatedCount += 1;
   }

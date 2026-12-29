@@ -179,6 +179,10 @@ async function runSimulationTick(): Promise<number> {
         recordedAt: event.recordedAt.toISOString(),
         vehicleReg: shipment.vehicle?.registrationNumber ?? null,
         driverName: shipment.driver?.user?.name ?? null,
+        trackingEvent: {
+          ...event,
+          recordedAt: event.recordedAt.toISOString(),
+        },
       };
       io.emit("fleet:location", payload);
       io.to(`shipment:${shipment.id}`).emit("shipment:tracking", payload);

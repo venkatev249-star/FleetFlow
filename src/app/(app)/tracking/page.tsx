@@ -36,6 +36,24 @@ interface LiveShipment {
     fuelLevelPct: number;
   } | null;
   trackingEvents: TrackingTimelineEvent[];
+  _count?: { trackingEvents: number };
+}
+
+function mergeTrackingEvent(
+  existing: TrackingTimelineEvent[],
+  incoming: TrackingTimelineEvent,
+  maxItems?: number
+): TrackingTimelineEvent[] {
+  const isDuplicate = existing.some(
+    (x) =>
+      x.id === incoming.id ||
+      (x.status === incoming.status &&
+        x.locationName === incoming.locationName &&
+        x.recordedAt === incoming.recordedAt)
+  );
+  if (isDuplicate) return existing;
+  const merged = [incoming, ...existing];
+  return typeof maxItems === "number" ? merged.slice(0, maxItems) : merged;
 }
 
 export default function LiveTrackingPage() {
@@ -45,6 +63,8 @@ export default function LiveTrackingPage() {
 
   const [shipments, setShipments] = useState<LiveShipment[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedHistory, setSelectedHistory] = useState<TrackingTimelineEvent[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
   const [simRunning, setSimRunning] = useState(false);
   const [loading, setLoading] = useState(true);
   const [ticking, setTicking] = useState(false);
@@ -54,23 +74,57 @@ export default function LiveTrackingPage() {
       const res = await fetch("/api/tracking/live", { cache: "no-store" });
       if (!res.ok) throw new Error();
       const data = await res.json();
-      setShipments(data.shipments || []);
+      const rows: LiveShipment[] = data.shipments || [];
+      setShipments(rows);
       setSimRunning(Boolean(data.realtime?.simulationRunning));
-      if (!selectedId && data.shipments?.length > 0) {
-        setSelectedId(data.shipments[0].id);
-      }
+      setSelectedId((current) => {
+        if (current && rows.some((r) => r.id === current)) return current;
+        return rows.length > 0 ? rows[0].id : null;
+      });
     } catch {
       toast.error("Unable to load live tracking data");
     } finally {
       setLoading(false);
     }
-  }, [selectedId]);
+  }, []);
+
+  const loadSelectedHistory = useCallback(async (shipmentId: string) => {
+    setHistoryLoading(true);
+    try {
+      const res = await fetch(`/api/shipments/${shipmentId}/tracking`, { cache: "no-store" });
+      if (res.ok) {
+        const data = await res.json();
+        setSelectedHistory(data.events || []);
+      }
+    } catch {
+      // Keep preview events if history refresh fails temporarily
+    } finally {
+      setHistoryLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     loadLive();
   }, [loadLive]);
 
-  // Listen to live Socket.IO location broadcasts
+  useEffect(() => {
+    if (!selectedId) {
+      setSelectedHistory([]);
+      return;
+    }
+    loadSelectedHistory(selectedId);
+  }, [selectedId, loadSelectedHistory]);
+
+  // Subscribe to the selected shipment room for targeted tracking events
+  useEffect(() => {
+    if (!socket || !selectedId) return;
+    socket.emit("shipment:subscribe", selectedId);
+    return () => {
+      socket.emit("shipment:unsubscribe", selectedId);
+    };
+  }, [socket, selectedId]);
+
+  // Listen to live Socket.IO location & status broadcasts
   useEffect(() => {
     if (!socket) return;
 
@@ -88,50 +142,61 @@ export default function LiveTrackingPage() {
       if (payload.trackingEvent) {
         const ev = payload.trackingEvent;
         setShipments((prev) =>
-          prev.map((s) => {
-            if (s.id !== payload.shipmentId) return s;
-            const exists = s.trackingEvents.some((x) => x.id === ev.id);
-            return {
-              ...s,
-              status: payload.status,
-              trackingEvents: exists
-                ? s.trackingEvents
-                : [ev, ...s.trackingEvents.slice(0, 14)],
-            };
-          })
+          prev.map((s) =>
+            s.id === payload.shipmentId
+              ? {
+                  ...s,
+                  status: payload.status,
+                  trackingEvents: mergeTrackingEvent(s.trackingEvents, ev, 25),
+                }
+              : s
+          )
         );
+        if (payload.shipmentId === selectedId) {
+          setSelectedHistory((prev) => mergeTrackingEvent(prev, ev));
+        }
         return;
       }
       if (payload.latitude === undefined || payload.longitude === undefined) {
         loadLive();
+        if (payload.shipmentId === selectedId) {
+          loadSelectedHistory(selectedId);
+        }
         return;
       }
+      const fallbackEvent: TrackingTimelineEvent = {
+        id: `live-${payload.shipmentId}-${payload.recordedAt || Date.now()}`,
+        status: payload.status,
+        latitude: payload.latitude,
+        longitude: payload.longitude,
+        locationName: payload.locationName || "Location update",
+        speedKmh: payload.speedKmh,
+        isSimulated: payload.isSimulated,
+        recordedAt: payload.recordedAt || new Date().toISOString(),
+      };
       setShipments((prev) =>
-        prev.map((s) => {
-          if (s.id !== payload.shipmentId) return s;
-          return {
-            ...s,
-            status: payload.status,
-            trackingEvents: [
-              {
-                id: `live-${Date.now()}`,
+        prev.map((s) =>
+          s.id === payload.shipmentId
+            ? {
+                ...s,
                 status: payload.status,
-                latitude: payload.latitude!,
-                longitude: payload.longitude!,
-                locationName: payload.locationName || s.pickupCity,
-                speedKmh: payload.speedKmh,
-                isSimulated: payload.isSimulated,
-                recordedAt: payload.recordedAt || new Date().toISOString(),
-              },
-              ...s.trackingEvents.slice(0, 14),
-            ],
-          };
-        })
+                trackingEvents: mergeTrackingEvent(s.trackingEvents, fallbackEvent, 25),
+              }
+            : s
+        )
       );
+      if (payload.shipmentId === selectedId) {
+        setSelectedHistory((prev) => mergeTrackingEvent(prev, fallbackEvent));
+      }
     };
 
     const onSimStatus = (s: { running: boolean }) => setSimRunning(s.running);
-    const onShipmentChange = () => loadLive();
+    const onShipmentChange = (payload?: { shipmentId?: string }) => {
+      loadLive();
+      if (selectedId && (!payload?.shipmentId || payload.shipmentId === selectedId)) {
+        loadSelectedHistory(selectedId);
+      }
+    };
 
     socket.on("fleet:location", onLocation);
     socket.on("shipment:tracking", onLocation);
@@ -145,7 +210,7 @@ export default function LiveTrackingPage() {
       socket.off("shipment:updated", onShipmentChange);
       socket.off("shipment:created", onShipmentChange);
     };
-  }, [socket, loadLive]);
+  }, [socket, selectedId, loadLive, loadSelectedHistory]);
 
   async function controlSimulation(action: "start" | "stop" | "tick") {
     setTicking(true);
@@ -393,13 +458,26 @@ export default function LiveTrackingPage() {
 
       {selected && (
         <Card>
-          <CardHeader>
+          <CardHeader className="flex flex-row items-center justify-between">
             <CardTitle>
               Tracking History — <span className="font-mono">{selected.trackingCode}</span>
             </CardTitle>
+            <span className="text-xs text-slate-500">
+              {selectedHistory.length > 0
+                ? selectedHistory.length
+                : (selected._count?.trackingEvents ?? selected.trackingEvents.length)}{" "}
+              event(s)
+            </span>
           </CardHeader>
           <CardContent>
-            <TrackingHistoryTimeline events={selected.trackingEvents || []} compact />
+            {historyLoading && selectedHistory.length === 0 && selected.trackingEvents.length === 0 ? (
+              <p className="py-6 text-center text-xs text-slate-500">Loading tracking history...</p>
+            ) : (
+              <TrackingHistoryTimeline
+                events={selectedHistory.length > 0 ? selectedHistory : selected.trackingEvents || []}
+                compact
+              />
+            )}
           </CardContent>
         </Card>
       )}

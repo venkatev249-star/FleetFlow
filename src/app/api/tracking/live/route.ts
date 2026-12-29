@@ -50,7 +50,10 @@ export async function GET() {
       },
       trackingEvents: {
         orderBy: [{ recordedAt: "desc" }, { createdAt: "desc" }],
-        take: 15,
+        take: 25,
+      },
+      _count: {
+        select: { trackingEvents: true },
       },
     },
     orderBy: { updatedAt: "desc" },
