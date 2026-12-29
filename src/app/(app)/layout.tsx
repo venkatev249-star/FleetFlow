@@ -47,7 +47,7 @@ export default async function AuthenticatedLayout({
     });
 
     if (!dbUser || !dbUser.isActive) {
-      redirect("/login");
+      redirect("/login?expired=1");
     }
 
     initialUser = {

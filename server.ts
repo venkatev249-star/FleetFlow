@@ -1,15 +1,48 @@
 import "dotenv/config";
 import http from "http";
-import { parse } from "url";
+import type { ParsedUrlQuery } from "querystring";
+import type { UrlWithParsedQuery } from "url";
 import next from "next";
 import { Server as SocketIOServer } from "socket.io";
 import { jwtVerify } from "jose";
 import { PrismaClient } from "@prisma/client";
 
 const dev = process.env.NODE_ENV !== "production";
-const hostname = process.env.HOSTNAME || "0.0.0.0";
+// Always bind to 0.0.0.0 on cloud platforms like Render (OS sets HOSTNAME to container ID).
+const hostname = process.env.BIND_HOST || "0.0.0.0";
 const port = parseInt(process.env.PORT || "3000", 10);
 const cookieName = process.env.SESSION_COOKIE_NAME || "fleetflow_session";
+
+function parseRequestUrl(rawUrl: string, hostHeader?: string): UrlWithParsedQuery {
+  const url = new URL(rawUrl, `http://${hostHeader || "localhost"}`);
+  const query: ParsedUrlQuery = {};
+  url.searchParams.forEach((value, key) => {
+    const existing = query[key];
+    if (existing === undefined) {
+      query[key] = value;
+    } else if (Array.isArray(existing)) {
+      existing.push(value);
+    } else {
+      query[key] = [existing, value];
+    }
+  });
+  // Mirror relative-URL shape expected by Next.js (null host/protocol/slashes prevents 308 loops).
+  const relativeHref = `${url.pathname}${url.search}`;
+  return {
+    auth: null,
+    hash: url.hash || null,
+    host: null,
+    hostname: null,
+    href: relativeHref,
+    path: relativeHref,
+    pathname: url.pathname,
+    port: null,
+    protocol: null,
+    query,
+    search: url.search || null,
+    slashes: null,
+  };
+}
 
 const prisma = new PrismaClient();
 
@@ -186,14 +219,30 @@ g.__stopSim = stopSimulation;
 g.__runSimTick = runSimulationTick;
 
 async function main() {
-  const app = next({ dev, hostname, port });
+  const app = next({ dev, dir: process.cwd(), hostname, port });
   const handle = app.getRequestHandler();
 
   await app.prepare();
 
-  const server = http.createServer((req, res) => {
-    const parsedUrl = parse(req.url || "/", true);
-    handle(req, res, parsedUrl);
+  const server = http.createServer(async (req, res) => {
+    try {
+      const parsedUrl = parseRequestUrl(req.url || "/", req.headers.host);
+      await handle(req, res, parsedUrl);
+    } catch (err) {
+      console.error("[FleetFlow] Request handler error:", req.method, req.url, err);
+      if (!res.headersSent) {
+        res.statusCode = 500;
+        res.setHeader("Content-Type", "text/plain; charset=utf-8");
+        res.end("Internal Server Error");
+      } else {
+        res.end();
+      }
+    }
+  });
+
+  server.on("error", (err) => {
+    console.error("[FleetFlow] HTTP server error:", err);
+    process.exit(1);
   });
 
   const io = new SocketIOServer(server, {
@@ -261,12 +310,21 @@ async function main() {
   g.__io = io;
 
   server.listen(port, hostname, () => {
-    console.log(`> FleetFlow ready on http://localhost:${port} (${dev ? "development" : "production"})`);
+    console.log(`> FleetFlow ready on http://${hostname}:${port} (${dev ? "development" : "production"})`);
     console.log(`> Socket.IO real-time hub attached on /socket.io`);
     if (!process.env.REDIS_URL) {
       console.log("> Redis URL not configured: using in-memory cache fallback");
     }
   });
+
+  const shutdown = () => {
+    stopSimulation();
+    server.close(() => {
+      prisma.$disconnect().finally(() => process.exit(0));
+    });
+  };
+  process.on("SIGTERM", shutdown);
+  process.on("SIGINT", shutdown);
 }
 
 main().catch((err) => {

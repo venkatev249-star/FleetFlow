@@ -64,6 +64,12 @@ export async function middleware(request: NextRequest) {
   }
 
   if (isAuthPage && validRole) {
+    // Break redirect loops when a session JWT is valid but the user record is inactive/missing.
+    if (pathname === "/login" && request.nextUrl.searchParams.get("expired") === "1") {
+      const response = NextResponse.next();
+      response.cookies.set(SESSION_COOKIE_NAME, "", { maxAge: 0, path: "/" });
+      return response;
+    }
     const target =
       validRole === "DRIVER"
         ? "/driver-portal"
